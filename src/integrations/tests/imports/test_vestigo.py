@@ -252,6 +252,21 @@ class VestigoImporterTests(TestCase):
         self.assertEqual(entry.score, 8)
         self.assertEqual(entry.notes, "Mine")
 
+    def test_a_rating_and_notes_changed_in_vestigo_replace_the_ones_it_sent(self):
+        game = self._add(
+            _game(1, "playing", rating=6.5, notes="First go"),
+            igdb_id=1001,
+        )
+        self._sync()
+
+        game.update(rating=9, notes="Second go", updated_at=NOW_MS)
+        self.details[1] = _detail(game, igdb_id=1001)
+        self._sync()
+
+        entry = self._entry(1001)
+        self.assertEqual(entry.score, 9)
+        self.assertEqual(entry.notes, "Second go")
+
     def test_a_game_deleted_in_floppy_stays_deleted_until_vestigo_changes(self):
         game = self._add(_game(1, "playing"), igdb_id=1001)
         self._sync()

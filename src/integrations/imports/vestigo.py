@@ -14,6 +14,7 @@ import json
 import logging
 import re
 from datetime import UTC, datetime
+from decimal import Decimal
 
 import app
 from app.models import MediaTypes, Sources, Status
@@ -205,14 +206,10 @@ class VestigoImporter(ReadingServerImporter):
         title = game.get("title") or f"Vestigo game {game['id']}"
         written = []
         link = links.get(key)
-        chosen = game.get("status") in STATUSES and (
-            link is not None
-            and bool(link.remote_state)
-            and game.get("status") != json.loads(link.remote_state)[0]
-        )
+        previous = json.loads(link.remote_state) if link and link.remote_state else None
 
         def write(item):
-            result = self._write_game(item, game, detail, status, chosen=chosen)
+            result = self._write_game(item, game, detail, status, previous)
             written.append(item)
             return result
 
@@ -264,13 +261,15 @@ class VestigoImporter(ReadingServerImporter):
             defaults={"title": title, "image": image},
         )[0]
 
-    def _write_game(self, item, game, detail, status, *, chosen=False):
+    def _write_game(self, item, game, detail, status, previous=None):
         """Save one game; return True if created, False if updated.
 
-        ``chosen`` means the user set a new status in Vestigo since the last
-        run: it applies even over a status set in Floppy. Otherwise a Paused,
-        Dropped or Completed status set in Floppy stands until Vestigo shows
-        later play. Returns None when nothing changed.
+        ``previous`` is what Vestigo said at the last run (``_remote_state``),
+        or None. A status set in Vestigo since then applies even over one set
+        in Floppy; otherwise a Paused, Dropped or Completed status set in
+        Floppy stands until Vestigo shows later play. A rating or notes
+        changed in Floppy stand; ones still as Vestigo last sent follow
+        Vestigo. Returns None when nothing changed.
         """
         model = app.models.Game
         existing = model.objects.filter(user=self.user, item=item).first()
@@ -301,18 +300,26 @@ class VestigoImporter(ReadingServerImporter):
                 else None
             ),
         }
-        if not chosen:
+        last_status, _, last_rating, last_notes = (previous or [None] * 4)[:4]
+        chosen = previous is not None and game.get("status") != last_status
+        if not (chosen and game.get("status") in STATUSES):
             defaults = keep_held_status(
                 existing,
                 defaults,
                 _time(game.get("last_played_at")),
             )
-        # A score or notes written in Floppy stand.
         rating = game.get("rating")
-        if rating is not None and (existing is None or existing.score is None):
+        sent = None if last_rating is None else Decimal(str(round(last_rating, 1)))
+        if rating is not None and (
+            existing is None or existing.score in {None, sent}
+        ):
             defaults["score"] = round(float(rating), 1)
         notes = (game.get("notes") or "").strip()
-        if notes and (existing is None or not existing.notes):
+        if notes and (
+            existing is None
+            or not existing.notes
+            or existing.notes == (last_notes or "").strip()
+        ):
             defaults["notes"] = notes
 
         if existing and all(
