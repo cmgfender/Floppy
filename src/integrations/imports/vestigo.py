@@ -7,7 +7,8 @@ Each run lists the library and asks for a game's detail (its IGDB id and
 dates) only when the list shows the game changed, so a run with nothing new
 costs one request per thousand games. Each link remembers what Vestigo last
 reported and a game is written only when that changes, so a sync with nothing
-new for a game does not undo an edit or deletion made in Floppy.
+new for a game does not undo an edit or deletion made in Floppy. The first
+sync of a connection reads every game, as it does for the other servers.
 """
 
 import json
@@ -20,6 +21,7 @@ from decimal import Decimal
 from django.conf import settings
 
 import app
+from app.image_cache import is_public_image_url
 from app.models import MediaTypes, Sources, Status
 from app.providers import services
 from app.services.synced_status import keep_held_status
@@ -216,7 +218,13 @@ class VestigoImporter(ReadingServerImporter):
         return []
 
     def sync(self, cutoff, counts, links):
-        """Import every game whose Vestigo data changed since the last run."""
+        """Import every game whose Vestigo data changed since the last run.
+
+        A connection's first run has no ``cutoff`` and reads every game, so
+        connecting again brings back games removed in Floppy. Edits made in
+        Floppy still stand (_write_game).
+        """
+        first_run = cutoff is None
         server = self.client.base_url.lower()
         # Vestigo ids are small numbers, so keep servers apart.
         games = [
@@ -242,7 +250,7 @@ class VestigoImporter(ReadingServerImporter):
                 continue
             state = _remote_state(game)
             link = links.get(key)
-            if link and link.remote_state == state:
+            if link and link.remote_state == state and not first_run:
                 counts["skipped"] += 1
                 continue
             self._import_game(game, status, key, state, links, counts)
@@ -328,11 +336,10 @@ class VestigoImporter(ReadingServerImporter):
     def _resolve_game(self, game, detail, title):
         """Return the Floppy item a Vestigo game maps to, or None."""
         igdb_id = (detail.get("meta") or {}).get("igdb_id")
-        cover = game.get("cover_url") or ""
-        # Vestigo serves some covers itself, at a path only it can answer.
-        image = (
-            cover if cover.startswith(("https://", "http://")) else settings.IMG_NONE
-        )
+        cover = game.get("cover_url")
+        # Vestigo serves some covers itself, at a path only it can answer. A
+        # cover is kept under the rule for a picture link typed in by hand.
+        image = cover if is_public_image_url(cover) else settings.IMG_NONE
         if not igdb_id and self.enable_provider_enrichment:
             try:
                 results = services.search(

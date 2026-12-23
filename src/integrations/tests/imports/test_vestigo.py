@@ -411,6 +411,39 @@ class VestigoImporterTests(TestCase):
         self._sync()
         self.assertEqual(self._entry(1001).progress, 700)
 
+    def test_connecting_again_reads_every_game_and_keeps_floppy_edits(self):
+        self._add(_game(1, "playing", rating=6, notes="From Vestigo"), igdb_id=1001)
+        self._add(_game(2, "playing"), igdb_id=1002)
+        self._add(_game(3, "playing"), igdb_id=1003)
+        self._sync()
+        Game.objects.filter(user=self.user, item__media_id="1001").update(
+            score=8, notes="Mine", status=Status.DROPPED.value
+        )
+        self._entry(1002).delete()
+        updated_at = self._entry(1003).updated_at
+
+        # Disconnecting removes the account and keeps the links.
+        self.account.delete()
+        self.account = VestigoAccount.objects.create(
+            user=self.user,
+            base_url="http://vestigo.local:7720/",
+            api_key=helpers.encrypt("vg_token"),
+        )
+        counts, _ = self._sync()
+
+        self.assertEqual(len(self._detail_requests()), 3)
+        self.assertEqual(counts.get("created"), 1)
+        self.assertEqual(self._entry(1002).progress, 600)
+        entry = self._entry(1001)
+        self.assertEqual((entry.score, entry.notes), (8, "Mine"))
+        self.assertEqual(entry.status, Status.DROPPED.value)
+        self.assertEqual(self._entry(1003).updated_at, updated_at)
+        self.assertEqual(Game.objects.filter(user=self.user).count(), 3)
+
+        # From then on only changes are read again.
+        self._sync()
+        self.assertEqual(self._detail_requests(), [])
+
     def test_play_without_a_vestigo_status_does_not_reopen_a_finished_game(self):
         game = self._add(_game(1, "unset"), igdb_id=1001)
         self._sync()
@@ -645,11 +678,17 @@ class VestigoImporterTests(TestCase):
         # Vestigo serves some covers itself, at a path that needs its token.
         self._add(_game(1, "playing", cover_url="/api/v1/covers/1"), igdb_id=1001)
         self._add(_game(2, "playing", cover_url=None), igdb_id=1002)
+        # Nor is an address only the home network can open.
+        local = "http://192.168.1.20:7720/covers/3.jpg"
+        self._add(_game(3, "playing", cover_url=local), igdb_id=1003)
+        self._add(_game(4, "playing"), igdb_id=1004)
 
         self._sync()
 
         self.assertEqual(self._entry(1001).item.image, settings.IMG_NONE)
         self.assertEqual(self._entry(1002).item.image, settings.IMG_NONE)
+        self.assertEqual(self._entry(1003).item.image, settings.IMG_NONE)
+        self.assertEqual(self._entry(1004).item.image, "https://cdn.example/4.jpg")
 
     def test_one_game_vestigo_cannot_answer_for_does_not_stop_the_others(self):
         self._add(_game(1, "playing", minutes=900), igdb_id=1001)
