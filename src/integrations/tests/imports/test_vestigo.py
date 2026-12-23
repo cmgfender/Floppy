@@ -620,12 +620,17 @@ class VestigoImporterTests(TestCase):
 
     def test_an_unknown_game_becomes_a_manual_entry(self):
         self._add(_game(1, "playing", title="Homebrew Thing"))
+        self._add(_game(2, "playing", title="No Cover", cover_url=None))
 
         self._sync()
 
-        entry = Game.objects.get(user=self.user)
+        entry = Game.objects.get(user=self.user, item__title="Homebrew Thing")
         self.assertEqual(entry.item.source, Sources.MANUAL.value)
-        self.assertEqual(entry.item.title, "Homebrew Thing")
+        self.assertEqual(entry.item.image, "https://cdn.example/1.jpg")
+        # Without a cover it gets the placeholder, as one added by hand does.
+        entry = Game.objects.get(user=self.user, item__title="No Cover")
+        self.assertEqual(entry.item.source, Sources.MANUAL.value)
+        self.assertEqual(entry.item.image, settings.IMG_NONE)
 
     def test_pages_through_a_large_library(self):
         for game_id in range(1, 4):

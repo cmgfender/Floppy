@@ -357,11 +357,13 @@ class VestigoImporter(ReadingServerImporter):
                 title = results[0].get("title") or title
                 image = results[0].get("image") or image
         if not igdb_id:
-            return (
-                self.manual_item(MediaTypes.GAME, title)
-                if self.account.create_missing
-                else None
-            )
+            if not self.account.create_missing:
+                return None
+            item = self.manual_item(MediaTypes.GAME, title)
+            # A manual item made by hand in Floppy never has an empty picture.
+            item.image = image
+            item.save(update_fields=["image"])
+            return item
         return app.models.Item.objects.get_or_create(
             media_id=str(igdb_id),
             source=Sources.IGDB.value,
