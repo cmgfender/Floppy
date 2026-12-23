@@ -249,31 +249,33 @@ class VestigoImporterTests(TestCase):
         self.assertIsNone(entry.end_date)
 
     def test_a_date_vestigo_only_guesses_is_not_taken_for_a_real_one(self):
-        # No date set: the first day is estimated from older play, and the
-        # last day played stands in for the day it was beaten.
-        self._add(
-            _game(1, "beaten"),
-            igdb_id=1001,
-            dates={
-                "started": {
-                    "on": None,
-                    "clue": {"on": "2019-03-02", "from": "first_play_estimated"},
+        # No date set. Vestigo offers the first day it tracked play (the game
+        # may be older than the tracking) or one estimated from older play,
+        # and the last day played in place of the day it was beaten.
+        last_play = {"on": None, "clue": {"on": "2026-11-18", "from": "last_play"}}
+        for game_id, first in ((1, "first_play"), (2, "first_play_estimated")):
+            self._add(
+                _game(game_id, "beaten"),
+                igdb_id=1000 + game_id,
+                dates={
+                    "started": {
+                        "on": None,
+                        "clue": {"on": "2019-03-02", "from": first},
+                    },
+                    "beaten": last_play,
+                    "completed": last_play,
+                    "dropped": last_play,
                 },
-                "beaten": {"on": None, "clue": {"on": "2026-11-18", "from": "last_play"}},
-                "completed": {
-                    "on": None,
-                    "clue": {"on": "2026-11-18", "from": "last_play"},
-                },
-                "dropped": {"on": None, "clue": {"on": "2026-11-18", "from": "last_play"}},
-            },
-        )
+            )
 
         self._sync()
 
-        entry = self._entry(1001)
-        self.assertEqual(entry.status, Status.COMPLETED.value)
-        self.assertIsNone(entry.start_date)
-        self.assertIsNone(entry.end_date)
+        for igdb_id in (1001, 1002):
+            with self.subTest(igdb_id=igdb_id):
+                entry = self._entry(igdb_id)
+                self.assertEqual(entry.status, Status.COMPLETED.value)
+                self.assertIsNone(entry.start_date)
+                self.assertIsNone(entry.end_date)
 
     def test_a_date_set_later_in_vestigo_fills_the_gap(self):
         game = self._add(
@@ -281,7 +283,10 @@ class VestigoImporterTests(TestCase):
             igdb_id=1001,
             dates={
                 "started": {"on": None, "clue": None},
-                "beaten": {"on": None, "clue": {"on": "2026-11-18", "from": "last_play"}},
+                "beaten": {
+                    "on": None,
+                    "clue": {"on": "2026-11-18", "from": "last_play"},
+                },
                 "completed": {"on": None, "clue": None},
                 "dropped": {"on": None, "clue": None},
             },
@@ -307,31 +312,42 @@ class VestigoImporterTests(TestCase):
         self.assertEqual(timezone.localdate(entry.start_date).isoformat(), "2020-05-01")
         self.assertEqual(timezone.localdate(entry.end_date).isoformat(), "2020-06-12")
 
-    def test_the_first_tracked_play_and_the_last_achievement_date_a_game(self):
-        # The two dates Vestigo saw happen without being told.
-        self._add(
-            _game(1, "completed"),
-            igdb_id=1001,
-            dates={
-                "started": {"on": None, "clue": {"on": "2026-01-05", "from": "first_play"}},
-                "beaten": {"on": None, "clue": {"on": "2026-11-18", "from": "last_play"}},
-                "completed": {
-                    "on": None,
-                    "clue": {"on": "2026-03-09", "from": "achievements"},
-                    "counted": True,
-                },
-                "dropped": {"on": None, "clue": {"on": "2026-11-18", "from": "last_play"}},
+    def test_the_last_achievement_dates_a_completed_game(self):
+        # The one date Vestigo counts without being told: a game marked
+        # Completed, finished the day its last achievement was unlocked.
+        dates = {
+            "started": {"on": None, "clue": {"on": "2026-01-05", "from": "first_play"}},
+            "beaten": {"on": None, "clue": {"on": "2026-11-18", "from": "last_play"}},
+            "completed": {
+                "on": None,
+                "clue": {"on": "2026-03-09", "from": "achievements"},
+                "counted": True,
             },
-        )
+            "dropped": {"on": None, "clue": {"on": "2026-11-18", "from": "last_play"}},
+        }
+        self._add(_game(1, "completed"), igdb_id=1001, dates=dates)
+        # Beaten is not 100%: its finish is the beaten date, which is not set.
+        self._add(_game(2, "beaten"), igdb_id=1002, dates=dates)
 
         self._sync()
 
         entry = self._entry(1001)
-        self.assertEqual(timezone.localdate(entry.start_date).isoformat(), "2026-01-05")
+        self.assertIsNone(entry.start_date)
         self.assertEqual(timezone.localdate(entry.end_date).isoformat(), "2026-03-09")
+        self.assertIsNone(self._entry(1002).end_date)
 
     def test_planning_games_have_no_dates(self):
-        self._add(_game(1, "wishlist", minutes=0), igdb_id=1001)
+        # Back on the backlog to play again: the old start date is not a plan.
+        self._add(
+            _game(1, "backlog"),
+            igdb_id=1001,
+            dates={
+                "started": {"on": "2021-04-02", "clue": None},
+                "beaten": {"on": None, "clue": None},
+                "completed": {"on": None, "clue": None},
+                "dropped": {"on": None, "clue": None},
+            },
+        )
 
         self._sync()
 
@@ -352,7 +368,9 @@ class VestigoImporterTests(TestCase):
         self.assertEqual(self._entry(1001).updated_at, updated_at)
 
     def test_more_play_updates_the_time_and_keeps_floppy_edits(self):
-        game = self._add(_game(1, "playing", rating=6, notes="From Vestigo"), igdb_id=1001)
+        game = self._add(
+            _game(1, "playing", rating=6, notes="From Vestigo"), igdb_id=1001
+        )
         self._sync()
         Game.objects.filter(user=self.user).update(score=8, notes="Mine")
 
@@ -729,7 +747,9 @@ class VestigoClientTests(TestCase):
                 "integrations.imports.reading_server.requests.get",
                 return_value=_response({"status": "ok"}),
             ),
-            self.assertRaisesMessage(helpers.MediaImportError, "not answer as a Vestigo"),
+            self.assertRaisesMessage(
+                helpers.MediaImportError, "not answer as a Vestigo"
+            ),
         ):
             vestigo.VestigoClient("http://other.local", "t").healthcheck()
 
@@ -787,7 +807,9 @@ class VestigoViewTests(TestCase):
         url = reverse("provider_detail", args=["vestigo"])
 
         connection = self.client.get(f"{url}?tab=connection")
-        self.assertContains(connection, "open Settings, API tokens, and choose New token")
+        self.assertContains(
+            connection, "open Settings, API tokens, and choose New token"
+        )
 
         VestigoAccount.objects.create(
             user=self.user,

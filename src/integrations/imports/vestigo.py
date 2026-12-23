@@ -58,11 +58,13 @@ STATUSES = {
 # Floppy stores a day, so only whole days are imported.
 DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 # Where a date is not set, Vestigo offers a "clue" and says what it rests on.
-# These two it saw happen: the first play it tracked, and the day the last
-# achievement was unlocked (the one clue Vestigo itself counts as a finish).
-# The others are guesses (a first day estimated from older play, the last day
-# played standing in for a finish), and a date once in Floppy is not replaced.
-SEEN_CLUES = {"first_play", "achievements"}
+# Clues are guesses Vestigo shows and never stores: the first day it tracked
+# play (the game may be older than the tracking), a first day estimated from
+# older play, the last day played standing in for a finish. Only the day the
+# last achievement was unlocked is one Vestigo itself counts as the finish of
+# a Completed game, so that is the one clue taken; a date once in Floppy is
+# not replaced.
+COUNTED_CLUES = {"achievements"}
 
 
 class VestigoClient:
@@ -147,7 +149,9 @@ def _status(game):
         return status
     if not (game.get("played") or game.get("minutes")):
         return None
-    return Status.IN_PROGRESS.value if game.get("recent_minutes") else Status.PAUSED.value
+    return (
+        Status.IN_PROGRESS.value if game.get("recent_minutes") else Status.PAUSED.value
+    )
 
 
 def _remote_state(game):
@@ -181,12 +185,12 @@ def _minutes(detail):
 
 
 def _day(dates, kind):
-    """Return the day Vestigo has for ``kind``: the one set, else a clue it saw."""
+    """Return the day Vestigo has for ``kind``: the one set, else a clue it counts."""
     value = (dates or {}).get(kind) or {}
     day = value.get("on")
     if not day:
         clue = value.get("clue") or {}
-        day = clue.get("on") if clue.get("from") in SEEN_CLUES else None
+        day = clue.get("on") if clue.get("from") in COUNTED_CLUES else None
     return parse_datetime(day) if day and DAY_RE.match(str(day)) else None
 
 
@@ -221,7 +225,9 @@ class VestigoImporter(ReadingServerImporter):
         ]
         # Most played first: of two games that are one game here, the one
         # that keeps the entry is written before the other gives way.
-        games.sort(key=lambda listed: (-(listed[1].get("minutes") or 0), listed[1]["id"]))
+        games.sort(
+            key=lambda listed: (-(listed[1].get("minutes") or 0), listed[1]["id"])
+        )
         # No status and never played: nothing to track yet.
         self._listed = {key: game for key, game, status in games if status}
         # Which listed games each Floppy item is linked to (_more_played).
@@ -324,7 +330,9 @@ class VestigoImporter(ReadingServerImporter):
         igdb_id = (detail.get("meta") or {}).get("igdb_id")
         cover = game.get("cover_url") or ""
         # Vestigo serves some covers itself, at a path only it can answer.
-        image = cover if cover.startswith(("https://", "http://")) else settings.IMG_NONE
+        image = (
+            cover if cover.startswith(("https://", "http://")) else settings.IMG_NONE
+        )
         if not igdb_id and self.enable_provider_enrichment:
             try:
                 results = services.search(
@@ -410,9 +418,7 @@ class VestigoImporter(ReadingServerImporter):
             )
         rating = game.get("rating")
         sent = None if last_rating is None else Decimal(str(round(last_rating, 1)))
-        if rating is not None and (
-            existing is None or existing.score in {None, sent}
-        ):
+        if rating is not None and (existing is None or existing.score in {None, sent}):
             defaults["score"] = round(float(rating), 1)
         notes = (game.get("notes") or "").strip()
         if notes and (
